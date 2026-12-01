@@ -177,6 +177,90 @@ async function execute(sql, params = []) {
 }
 
 /**
+ * Executes multiple database operations in one transaction.
+ * Supports both MySQL and SQLite.
+ */
+async function transaction(callback) {
+  if (dbType === 'mysql' && pool) {
+    const connection = await pool.getConnection();
+
+    try {
+      await connection.beginTransaction();
+
+      const tx = {
+        query: async (sql, params = []) => {
+          const [rows] = await connection.query(sql, params);
+          return rows;
+        },
+
+        queryOne: async (sql, params = []) => {
+          const [rows] = await connection.query(sql, params);
+          return rows.length > 0 ? rows[0] : null;
+        },
+
+        execute: async (sql, params = []) => {
+          const [result] = await connection.query(sql, params);
+          return {
+            insertId: result.insertId,
+            affectedRows: result.affectedRows
+          };
+        }
+      };
+
+      const result = await callback(tx);
+      await connection.commit();
+      return result;
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally {
+      connection.release();
+    }
+  }
+
+  if (sqliteDb) {
+    const runTransaction = sqliteDb.transaction(() => {
+      const tx = {
+        query: (sql, params = []) => {
+          const stmt = getPreparedStatement(adaptSqlForSqlite(sql));
+          return stmt.all(params);
+        },
+
+        queryOne: (sql, params = []) => {
+          const stmt = getPreparedStatement(adaptSqlForSqlite(sql));
+          return stmt.get(params) || null;
+        },
+
+        execute: (sql, params = []) => {
+          const stmt = getPreparedStatement(adaptSqlForSqlite(sql));
+          const info = stmt.run(params);
+
+          return {
+            insertId: info.lastInsertRowid,
+            affectedRows: info.changes
+          };
+        }
+      };
+
+      const result = callback(tx);
+
+if (result && typeof result.then === 'function') {
+  throw new Error(
+    'SQLite transaction callbacks must be synchronous.'
+  );
+}
+
+return result;
+    });
+
+    return runTransaction.immediate();
+  }
+
+  throw new Error('Database is not initialized.');
+}
+
+
+/**
  * Bootstrap tables and initial system configuration
  */
 async function bootstrapDatabase() {
@@ -205,6 +289,42 @@ async function bootstrapDatabase() {
         );
         console.log('[DATABASE] Added pharmacies.county column.');
       }
+
+            // Add payment_type column to existing payments tables if missing
+            const [paymentColumns] = await pool.query(
+              "SHOW COLUMNS FROM payments LIKE 'payment_type'"
+            );
+
+            if (paymentColumns.length === 0) {
+              await pool.query(
+                "ALTER TABLE payments ADD COLUMN payment_type ENUM('deposit', 'balance') NOT NULL DEFAULT 'deposit' AFTER provider"
+              );
+              console.log('[DATABASE] Added payments.payment_type column.');
+            }
+
+      // Add payment and collection columns to existing reservations tables
+const reservationMigrations = [
+  ['deposit_amount', 'DECIMAL(10, 2) NOT NULL DEFAULT 0.00'],
+  ['balance_amount', 'DECIMAL(10, 2) NOT NULL DEFAULT 0.00'],
+  ['deposit_paid_at', 'TIMESTAMP NULL'],
+  ['collection_code_hash', 'VARCHAR(255) NULL'],
+  ['collection_code_expires_at', 'TIMESTAMP NULL'],
+  ['collected_at', 'TIMESTAMP NULL']
+];
+
+for (const [columnName, columnDefinition] of reservationMigrations) {
+  const [columns] = await pool.query(
+    `SHOW COLUMNS FROM reservations LIKE '${columnName}'`
+  );
+
+  if (columns.length === 0) {
+    await pool.query(
+      `ALTER TABLE reservations ADD COLUMN ${columnName} ${columnDefinition}`
+    );
+
+    console.log(`[DATABASE] Added reservations.${columnName} column.`);
+  }
+}
 
       // Check if admin user exists; if not, initialize
       const [admins] = await pool.query("SELECT COUNT(*) as count FROM users WHERE role = 'admin'");
@@ -331,6 +451,12 @@ async function bootstrapDatabase() {
           quantity INTEGER NOT NULL DEFAULT 1,
           unit_price REAL NOT NULL,
           total_price REAL NOT NULL,
+          deposit_amount REAL NOT NULL DEFAULT 0,
+          balance_amount REAL NOT NULL DEFAULT 0,
+          deposit_paid_at DATETIME,
+          collection_code_hash TEXT,
+          collection_code_expires_at DATETIME,
+          collected_at DATETIME,
           reservation_date DATETIME DEFAULT CURRENT_TIMESTAMP,
           expiry_time DATETIME NOT NULL,
           status TEXT NOT NULL DEFAULT 'Pending',
@@ -379,6 +505,76 @@ async function bootstrapDatabase() {
           FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE SET NULL
         );
       `);
+
+            // Payments table
+            sqliteDb.exec(`
+              CREATE TABLE IF NOT EXISTS payments (
+                payment_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                reservation_id INTEGER NOT NULL,
+                provider TEXT NOT NULL DEFAULT 'mpesa',
+                payment_type TEXT NOT NULL DEFAULT 'deposit',
+                checkout_request_id TEXT UNIQUE,
+                merchant_request_id TEXT,
+                mpesa_receipt_number TEXT UNIQUE,
+                phone_number TEXT NOT NULL,
+                amount REAL NOT NULL,
+                currency TEXT NOT NULL DEFAULT 'KES',
+                status TEXT NOT NULL DEFAULT 'Pending',
+                result_code TEXT,
+                result_description TEXT,
+                callback_payload TEXT,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (reservation_id)
+                  REFERENCES reservations(reservation_id)
+                  ON DELETE RESTRICT
+              );
+
+              CREATE INDEX IF NOT EXISTS idx_payments_reservation
+                ON payments(reservation_id);
+
+              CREATE INDEX IF NOT EXISTS idx_payments_status
+                ON payments(status);
+
+              CREATE INDEX IF NOT EXISTS idx_payments_merchant_request
+                ON payments(merchant_request_id);
+            `);
+
+                    // Add payment_type column to existing payments tables if missing
+        const paymentColumns = sqliteDb.prepare(
+          "PRAGMA table_info(payments)"
+        ).all();
+
+        if (!paymentColumns.some(column => column.name === 'payment_type')) {
+          sqliteDb.exec(
+            "ALTER TABLE payments ADD COLUMN payment_type TEXT NOT NULL DEFAULT 'deposit'"
+          );
+          console.log('[DATABASE] Added payments.payment_type column.');
+        }
+
+        // Add payment and collection columns to existing reservations tables
+const reservationColumns = sqliteDb.prepare(
+  "PRAGMA table_info(reservations)"
+).all();
+
+const reservationMigrations = [
+  ['deposit_amount', 'REAL NOT NULL DEFAULT 0'],
+  ['balance_amount', 'REAL NOT NULL DEFAULT 0'],
+  ['deposit_paid_at', 'DATETIME'],
+  ['collection_code_hash', 'TEXT'],
+  ['collection_code_expires_at', 'DATETIME'],
+  ['collected_at', 'DATETIME']
+];
+
+for (const [columnName, columnDefinition] of reservationMigrations) {
+  if (!reservationColumns.some(column => column.name === columnName)) {
+    sqliteDb.exec(
+      `ALTER TABLE reservations ADD COLUMN ${columnName} ${columnDefinition}`
+    );
+
+    console.log(`[DATABASE] Added reservations.${columnName} column.`);
+  }
+}
 
         // Add county column to existing pharmacy tables if missing
       const pharmacyColumns = sqliteDb.prepare(
@@ -483,6 +679,7 @@ module.exports = {
   query,
   queryOne,
   execute,
+  transaction,
   getDbType: () => dbType,
   closeDatabase: () => {
     try {

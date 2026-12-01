@@ -116,6 +116,12 @@ CREATE TABLE IF NOT EXISTS `reservations` (
   `quantity` INT NOT NULL DEFAULT 1,
   `unit_price` DECIMAL(10, 2) NOT NULL,
   `total_price` DECIMAL(10, 2) NOT NULL,
+  `deposit_amount` DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+  `balance_amount` DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+  `deposit_paid_at` TIMESTAMP NULL,
+  `collection_code_hash` VARCHAR(255) NULL,
+  `collection_code_expires_at` TIMESTAMP NULL,
+  `collected_at` TIMESTAMP NULL,
   `reservation_date` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   `expiry_time` TIMESTAMP NOT NULL,
   `status` ENUM('Pending', 'Confirmed', 'Collected', 'Rejected', 'Cancelled', 'Expired') NOT NULL DEFAULT 'Pending',
@@ -175,4 +181,32 @@ CREATE TABLE IF NOT EXISTS `audit_logs` (
   FOREIGN KEY (`user_id`) REFERENCES `users` (`user_id`) ON DELETE SET NULL,
   INDEX `idx_audit_logs_action` (`action`),
   INDEX `idx_audit_logs_created` (`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 10. PAYMENTS TABLE
+CREATE TABLE IF NOT EXISTS `payments` (
+  `payment_id` INT AUTO_INCREMENT PRIMARY KEY,
+  `reservation_id` INT NOT NULL,
+  `provider` VARCHAR(30) NOT NULL DEFAULT 'mpesa',
+    `payment_type` ENUM('deposit', 'balance') NOT NULL DEFAULT 'deposit',
+  `checkout_request_id` VARCHAR(100) NULL UNIQUE,
+  `merchant_request_id` VARCHAR(100) NULL,
+  `mpesa_receipt_number` VARCHAR(50) NULL UNIQUE,
+  `phone_number` VARCHAR(20) NOT NULL,
+  `amount` DECIMAL(10, 2) NOT NULL,
+  `currency` VARCHAR(3) NOT NULL DEFAULT 'KES',
+  `status` ENUM('Pending', 'Paid', 'Failed') NOT NULL DEFAULT 'Pending',
+  `result_code` VARCHAR(20) NULL,
+  `result_description` TEXT NULL,
+  `callback_payload` JSON NULL,
+  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+
+  FOREIGN KEY (`reservation_id`)
+    REFERENCES `reservations` (`reservation_id`)
+    ON DELETE RESTRICT,
+
+  INDEX `idx_payments_reservation` (`reservation_id`),
+  INDEX `idx_payments_status` (`status`),
+  INDEX `idx_payments_merchant_request` (`merchant_request_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

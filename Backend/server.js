@@ -5,6 +5,10 @@ const path = require('path');
 require('dotenv').config();
 
 const { initializeDatabase, checkHealth, closeDatabase } = require('./config/db');
+const {
+  startReservationExpiryScheduler,
+  stopReservationExpiryScheduler
+} = require('./utils/reservationExpiry');
 const { errorHandler } = require('./middleware/errorHandler');
 
 // Route Imports
@@ -13,6 +17,7 @@ const medicineRoutes = require('./routes/medicineRoutes');
 const pharmacyRoutes = require('./routes/pharmacyRoutes');
 const inventoryRoutes = require('./routes/inventoryRoutes');
 const reservationRoutes = require('./routes/reservationRoutes');
+const paymentRoutes = require('./routes/paymentRoutes');
 const prescriptionRoutes = require('./routes/prescriptionRoutes');
 const notificationRoutes = require('./routes/notificationRoutes');
 const complaintRoutes = require('./routes/complaintRoutes');
@@ -109,6 +114,7 @@ app.use('/api/medicines', medicineRoutes);
 app.use('/api/pharmacies', pharmacyRoutes);
 app.use('/api/inventory', inventoryRoutes);
 app.use('/api/reservations', reservationRoutes);
+app.use('/api/payments', paymentRoutes);
 app.use('/api/prescriptions', prescriptionRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/complaints', complaintRoutes);
@@ -129,6 +135,9 @@ app.use(errorHandler);
 // Graceful Shutdown & Process Diagnostics
 function gracefulShutdown(signal) {
   console.log(`\n[SERVER] Received ${signal}. Shutting down gracefully...`);
+
+  stopReservationExpiryScheduler();
+
   try {
     if (closeDatabase) closeDatabase();
   } catch (_) { /* ignore */ }
@@ -156,7 +165,9 @@ process.on('uncaughtException', (err) => {
 async function startServer() {
   try {
     await initializeDatabase();
-    if (process.env.NODE_ENV !== 'test') {
+
+if (process.env.NODE_ENV !== 'test') {
+  startReservationExpiryScheduler();
       // Bind to 0.0.0.0 so Render's reverse proxy (and Docker) can reach the server.
       // Listening on 127.0.0.1 (the Node default) is only reachable from loopback.
       app.listen(PORT, '0.0.0.0', () => {

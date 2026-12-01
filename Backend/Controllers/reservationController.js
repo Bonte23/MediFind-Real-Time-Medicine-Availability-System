@@ -85,23 +85,28 @@ exports.createReservation = async (req, res, next) => {
     // Generate unique code & expiry time (24 hours from now)
     const reservationCode = generateReservationCode();
     const unitPrice = parseFloat(item.price);
-    const totalPrice = Number((unitPrice * qty).toFixed(2));
+const totalPrice = Number((unitPrice * qty).toFixed(2));
+
+const depositAmount = Math.round(totalPrice * 0.5);
+const balanceAmount = Number((totalPrice - depositAmount).toFixed(2));
 
     // Create reservation record
     const result = await db.execute(
-      `INSERT INTO reservations 
-       (reservation_code, user_id, inventory_id, prescription_id, quantity, unit_price, total_price, status, patient_notes, expiry_time)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'Pending', ?, DATE_ADD(NOW(), INTERVAL 24 HOUR))`,
-      [
-        reservationCode,
-        userId,
-        inventory_id,
-        prescription_id || null,
-        qty,
-        unitPrice,
-        totalPrice,
-        patient_notes || null
-      ]
+    `INSERT INTO reservations
+ (reservation_code, user_id, inventory_id, prescription_id, quantity, unit_price, total_price, deposit_amount, balance_amount, status, patient_notes, expiry_time)
+ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, DATE_ADD(NOW(), INTERVAL 10 MINUTE))`,
+[
+  reservationCode,
+  userId,
+  inventory_id,
+  prescription_id || null,
+  qty,
+  unitPrice,
+  totalPrice,
+  depositAmount,
+  balanceAmount,
+  patient_notes || null
+]
     );
 
     // Lock reserved stock in inventory
@@ -123,14 +128,15 @@ exports.createReservation = async (req, res, next) => {
     );
 
     // Send Notification to Patient
-    await db.execute(
-      `INSERT INTO notifications (user_id, title, message, type, link)
-       VALUES (?, 'Reservation Submitted', ?, 'reservation', '/patient/reservations')`,
-      [
-        userId,
-        `Your reservation for ${item.medicine_name} at ${item.pharmacy_name} was placed successfully (Code: ${reservationCode}). Awaiting pharmacy confirmation.`
-      ]
-    );
+    // Send Deposit Payment Notification to Patient
+await db.execute(
+  `INSERT INTO notifications (user_id, title, message, type, link)
+   VALUES (?, 'Deposit Payment Required', ?, 'reservation', '/patient/reservations')`,
+  [
+    userId,
+    `Your reservation for ${item.medicine_name} at ${item.pharmacy_name} has been created. Pay the 50% deposit of KSh ${depositAmount.toFixed(2)} to confirm it. (Code: ${reservationCode}).`
+  ]
+);
 
     await logAudit(userId, 'RESERVATION_CREATE', `Created reservation ${reservationCode} for ${qty}x ${item.medicine_name}`);
 
@@ -146,7 +152,7 @@ exports.createReservation = async (req, res, next) => {
 
     res.status(201).json({
       success: true,
-      message: 'Medicine reserved successfully! Please present your reservation code at the pharmacy.',
+      message: `Reservation created successfully. Please pay the 50% deposit of KSh ${depositAmount.toFixed(2)} to confirm your reservation.`,
       reservation: newReservation
     });
   } catch (error) {
@@ -165,7 +171,7 @@ exports.getReservations = async (req, res, next) => {
 
     if (req.user.role === 'patient') {
       sql = `
-        SELECT 
+        SELECT
           r.*,
           m.medicine_id,
           m.medicine_name,
@@ -197,7 +203,7 @@ exports.getReservations = async (req, res, next) => {
         });
       }
       sql = `
-        SELECT 
+        SELECT
           r.*,
           u.full_name as patient_name,
           u.email as patient_email,
@@ -219,7 +225,7 @@ exports.getReservations = async (req, res, next) => {
       params.push(req.user.pharmacy_id);
     } else if (req.user.role === 'admin') {
       sql = `
-        SELECT 
+        SELECT
           r.*,
           u.full_name as patient_name,
           u.email as patient_email,
@@ -327,18 +333,10 @@ exports.updateReservationStatus = async (req, res, next) => {
     const reservedQty = reservation.quantity;
 
     if (status === 'Confirmed') {
-      // Confirming reservation
-      await db.execute('UPDATE reservations SET status = ? WHERE reservation_id = ?', ['Confirmed', id]);
-
-      // Notify Patient
-      await db.execute(
-        `INSERT INTO notifications (user_id, title, message, type, link)
-         VALUES (?, 'Reservation Confirmed!', ?, 'reservation', '/patient/reservations')`,
-        [
-          reservation.user_id,
-          `Your reservation (${reservation.reservation_code}) for ${reservation.medicine_name} has been CONFIRMED by ${reservation.pharmacy_name}. Ready for pick-up!`
-        ]
-      );
+      return res.status(400).json({
+        success: false,
+        message: 'Reservations can only be confirmed after successful deposit payment.'
+      });
     } else if (status === 'Rejected') {
       // Rejection: Free up reserved quantity
       const newReserved = Math.max(0, reservation.reserved_quantity - reservedQty);
@@ -388,27 +386,10 @@ exports.updateReservationStatus = async (req, res, next) => {
         ]
       );
     } else if (status === 'Collected') {
-      // Collected: Deduct from physical stock and release reserved lock
-      const newPhysicalQty = Math.max(0, reservation.quantity - reservedQty);
-      const newReserved = Math.max(0, reservation.reserved_quantity - reservedQty);
-      const newStatus = (newPhysicalQty - newReserved) <= 0 ? 'Out of Stock' : ((newPhysicalQty - newReserved) <= 5 ? 'Low Stock' : 'In Stock');
-
-      await db.execute(
-        'UPDATE inventory SET quantity = ?, reserved_quantity = ?, availability_status = ? WHERE inventory_id = ?',
-        [newPhysicalQty, newReserved, newStatus, inventoryId]
-      );
-
-      await db.execute('UPDATE reservations SET status = ? WHERE reservation_id = ?', ['Collected', id]);
-
-      // Notify Patient
-      await db.execute(
-        `INSERT INTO notifications (user_id, title, message, type, link)
-         VALUES (?, 'Medicine Collected', ?, 'reservation', '/patient/reservations')`,
-        [
-          reservation.user_id,
-          `Thank you! Your medicine (${reservation.medicine_name}) for order ${reservation.reservation_code} was marked as collected.`
-        ]
-      );
+      return res.status(400).json({
+        success: false,
+        message: 'Medicine collection requires a valid collection code and successful balance payment.'
+      });
     }
 
     await logAudit(req.user.user_id, 'RESERVATION_STATUS_UPDATE', `Updated reservation ${reservation.reservation_code} to ${status}`);
