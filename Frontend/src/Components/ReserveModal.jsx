@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import confetti from 'canvas-confetti';
 import api from '../services/api';
 import { useAuth } from '../context/useAuth';
 import {
@@ -18,7 +17,7 @@ import {
 } from 'lucide-react';
 
 const ReserveModal = ({ isOpen, onClose, medicine, pharmacy, inventoryItem, onReservationSuccess }) => {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, user } = useAuth();
   const navigate = useNavigate();
 
   const [quantity, setQuantity] = useState(1);
@@ -28,6 +27,8 @@ const ReserveModal = ({ isOpen, onClose, medicine, pharmacy, inventoryItem, onRe
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [successData, setSuccessData] = useState(null);
+  const [paymentData, setPaymentData] = useState(null);
+  const [paymentError, setPaymentError] = useState('');
 
   if (!isOpen || !inventoryItem) return null;
 
@@ -98,14 +99,30 @@ const ReserveModal = ({ isOpen, onClose, medicine, pharmacy, inventoryItem, onRe
       });
 
       if (res.data.success) {
-        setSuccessData(res.data.reservation);
-        confetti({
-          particleCount: 80,
-          spread: 70,
-          origin: { y: 0.6 }
-        });
+        const reservation = res.data.reservation;
+
+        // Save the reservation while payment is still pending.
+        setSuccessData(reservation);
+
         if (onReservationSuccess) {
-          onReservationSuccess(res.data.reservation);
+          onReservationSuccess(reservation);
+        }
+
+        // Initiate the 50% M-Pesa deposit.
+        try {
+          const paymentRes = await api.post(
+            `/payments/deposit/${reservation.reservation_id}`,
+            {
+              phoneNumber: user?.phone
+            }
+          );
+
+          setPaymentData(paymentRes.data);
+        } catch (paymentErr) {
+          setPaymentError(
+            paymentErr.response?.data?.message ||
+            'Your reservation was created, but the M-Pesa payment request could not be sent. Please contact the pharmacy before the 10-minute payment deadline.'
+          );
         }
       } else {
         setError(res.data.message || 'Failed to complete reservation.');
@@ -124,7 +141,7 @@ const ReserveModal = ({ isOpen, onClose, medicine, pharmacy, inventoryItem, onRe
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 sm:p-6 animate-in fade-in duration-150">
       <div className="bg-white rounded-3xl shadow-2xl max-w-lg w-full overflow-hidden border border-slate-100 relative">
-        
+
         {/* Header */}
         <div className="bg-gradient-to-r from-sky-600 via-teal-600 to-emerald-600 p-6 text-white relative">
           <button
@@ -133,7 +150,7 @@ const ReserveModal = ({ isOpen, onClose, medicine, pharmacy, inventoryItem, onRe
           >
             <X className="w-5 h-5" />
           </button>
-          
+
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-sky-100">
             <Pill className="w-4 h-4" />
             Medicine Reservation Voucher
@@ -151,16 +168,20 @@ const ReserveModal = ({ isOpen, onClose, medicine, pharmacy, inventoryItem, onRe
           {successData ? (
             /* Success Voucher Screen */
             <div className="space-y-5 text-center">
-              <div className="w-16 h-16 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto animate-bounce">
-                <CheckCircle2 className="w-10 h-10" />
-              </div>
+             <div className="w-16 h-16 bg-amber-100 text-amber-600 rounded-full flex items-center justify-center mx-auto">
+  <Clock className="w-10 h-10" />
+</div>
 
-              <div>
-                <h4 className="text-xl font-black text-slate-800">Reservation Confirmed!</h4>
-                <p className="text-xs text-slate-500 mt-1">
-                  Your medicine has been reserved and stock is locked.
-                </p>
-              </div>
+<div>
+  <h4 className="text-xl font-black text-slate-800">
+    {paymentData?.status === 'Pending'
+      ? 'Payment Request Sent'
+      : 'Reservation Awaiting Payment'}
+  </h4>
+  <p className="text-xs text-slate-500 mt-1">
+    Your reservation is pending. Complete the M-Pesa deposit to confirm it.
+  </p>
+</div>
 
               {/* Voucher Card */}
               <div className="p-4 bg-slate-50 rounded-2xl border-2 border-dashed border-sky-300 text-left space-y-3">
@@ -187,7 +208,7 @@ const ReserveModal = ({ isOpen, onClose, medicine, pharmacy, inventoryItem, onRe
                   <div>
                     <span className="text-slate-400 block">Hold Validity:</span>
                     <span className="font-semibold text-amber-600 flex items-center gap-1">
-                      <Clock className="w-3 h-3" /> 24 Hours
+                    <Clock className="w-3 h-3" /> 10 Minutes to Pay
                     </span>
                   </div>
                 </div>
@@ -197,6 +218,33 @@ const ReserveModal = ({ isOpen, onClose, medicine, pharmacy, inventoryItem, onRe
                   <span>{successData.pharmacy_name || pharmacy?.pharmacy_name}, {successData.pharmacy_address || pharmacy?.address}</span>
                 </div>
               </div>
+
+              <div className="border-t border-slate-200 pt-3 space-y-2">
+  <div className="flex justify-between text-xs">
+    <span className="font-bold text-slate-700">Required Deposit (50%):</span>
+    <span className="font-extrabold text-emerald-600">
+      KSh {Number(successData.deposit_amount).toFixed(2)}
+    </span>
+  </div>
+
+  {paymentData?.status === 'Pending' && (
+    <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-800">
+      <p className="font-bold mb-1">Check your phone for an M-Pesa prompt.</p>
+      <p>{paymentData.message}</p>
+      <p className="mt-1">
+        Enter your M-Pesa PIN to complete the deposit. Your reservation will
+        only be confirmed after payment verification.
+      </p>
+    </div>
+  )}
+
+  {paymentError && (
+    <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs text-rose-700">
+      <p className="font-bold">Payment request unsuccessful</p>
+      <p>{paymentError}</p>
+    </div>
+  )}
+</div>
 
               <div className="flex items-center justify-center gap-3 pt-2">
                 <button
