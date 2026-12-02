@@ -113,7 +113,10 @@ const ReserveModal = ({ isOpen, onClose, medicine, pharmacy, inventoryItem, onRe
           const paymentRes = await api.post(
             `/payments/deposit/${reservation.reservation_id}`,
             {
-              phoneNumber: user?.phone
+              phoneNumber:
+                import.meta.env.VITE_MPESA_TEST_MODE === 'true'
+                  ? import.meta.env.VITE_MPESA_TEST_PHONE
+                  : user?.phone
             }
           );
 
