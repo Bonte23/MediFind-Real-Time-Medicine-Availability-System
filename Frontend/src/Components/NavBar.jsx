@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/useAuth';
 import { useNotifications } from '../context/useNotifications';
@@ -31,6 +31,11 @@ const Navbar = () => {
 
   const navigate = useNavigate();
   const location = useLocation();
+
+  useEffect(() => {
+    setUserDropdownOpen(false);
+    setNotifDropdownOpen(false);
+  }, [location.pathname, isAuthenticated]);
 
   const handleLogout = () => {
     logout();
